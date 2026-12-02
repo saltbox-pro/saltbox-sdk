@@ -1,5 +1,5 @@
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, overload
 
 from pydantic import AfterValidator, PlainSerializer
@@ -51,20 +51,30 @@ Iso8601ZDatetime = Annotated[
 
 
 @overload
-def recursive_replace_dates(obj: dict) -> dict: ...
+def recursive_replace_dates(obj: dict, *, mongo_query: bool = False) -> dict: ...
 
 
 @overload
-def recursive_replace_dates(obj: list) -> list: ...
+def recursive_replace_dates(obj: list, *, mongo_query: bool = False) -> list: ...
 
 
-def recursive_replace_dates(obj: Any) -> Any:
+def recursive_replace_dates(obj: Any, *, mongo_query: bool = False) -> Any:
+    return _recursive_replace_dates(obj, mongo_query=mongo_query)
+
+
+def _recursive_replace_dates(obj: Any, *, mongo_query: bool, operator: str | None = None) -> Any:
     if isinstance(obj, dict):
-        return {k: recursive_replace_dates(v) for k, v in obj.items()}
+        return {
+            key: _recursive_replace_dates(value, mongo_query=mongo_query, operator=key) for key, value in obj.items()
+        }
     elif isinstance(obj, list):
-        return [recursive_replace_dates(item) for item in obj]
+        return [_recursive_replace_dates(item, mongo_query=mongo_query) for item in obj]
     elif isinstance(obj, str) and DATE_PATTERN.match(obj):
-        return datetime.strptime(obj, '%Y-%m-%d').replace(tzinfo=UTC)
+        date = datetime.strptime(obj, '%Y-%m-%d').replace(tzinfo=UTC)
+        if mongo_query and operator in ('$gt', '$lte'):
+            # BSON dates have millisecond precision.
+            date += timedelta(days=1, milliseconds=-1)
+        return date
     elif isinstance(obj, str) and DATETIME_PATTERN.match(obj):
         return datetime.strptime(obj, '%Y-%m-%dT%H:%M:%S.%f%z')
     elif isinstance(obj, str) and DATETIME_PATTERN_NO_MS.match(obj):

@@ -231,7 +231,7 @@ class BaseMongoRepository[T: BaseModel](AbstractRepository[T]):
 
         query = await recursive_override(query)
 
-        return recursive_replace_dates(query)
+        return recursive_replace_dates(query, mongo_query=True)
 
     @classmethod
     def _extract_fields_from_query(cls, query: dict[str, Any]) -> list[tuple[str, Any]]:
