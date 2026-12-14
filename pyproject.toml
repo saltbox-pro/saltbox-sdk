@@ -186,6 +186,7 @@ saltbox_sdk = ["utilities/lua/*.lua"]
 fallback_version = "0.0.0"
 
 [tool.ty.environment]
+python = ".venv"
 python-version = "3.12"
 # extra-paths = ["../saltbox-bridge-messages/", "../saltbox-sdk/"]
 
