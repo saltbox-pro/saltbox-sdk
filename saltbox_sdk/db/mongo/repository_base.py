@@ -7,7 +7,7 @@ from re import Match, Pattern
 from typing import Any, ClassVar, Protocol, TypeVar, overload
 
 from pydantic import BaseModel
-from pymongo import AsyncMongoClient, WriteConcern
+from pymongo import AsyncMongoClient
 from pymongo.asynchronous.client_session import (
     AsyncClientSession as MongoAsyncClientSession,
 )
@@ -15,7 +15,7 @@ from pymongo.asynchronous.collection import AsyncCollection, ReturnDocument
 from pymongo.asynchronous.command_cursor import AsyncCommandCursor
 from pymongo.asynchronous.cursor import AsyncCursor
 from pymongo.asynchronous.database import AsyncDatabase as MongoAsyncDatabase
-from pymongo.errors import CollectionInvalid, InvalidName, OperationFailure
+from pymongo.errors import BulkWriteError, CollectionInvalid, ConfigurationError, InvalidName, OperationFailure
 from pymongo.errors import DuplicateKeyError as MongoDuplicateKeyError
 from pymongo.operations import _IndexKeyHint  # pyright: ignore[reportPrivateUsage]
 
@@ -23,6 +23,7 @@ from saltbox_sdk.config.logger_config import logger
 from saltbox_sdk.config.mongo_config import MONGO_SETTINGS
 from saltbox_sdk.db.abc_repository import AbstractRepository
 from saltbox_sdk.db.mongo.aggregations import AggregationsStore
+from saltbox_sdk.db.mongo.exceptions import PartialBulkCreateError
 from saltbox_sdk.db.mongo.item_query import (
     ITEM_OPERATORS,
     item_conditions,
@@ -651,15 +652,36 @@ class BaseMongoRepository[T: BaseModel](AbstractRepository[T]):
         if not data:
             return []
 
-        prepared_documents = []
-        for item in data:
-            prepared_documents.append(await self.prepare_creation_data(item, session=session))
+        transactional = session is not None and session.in_transaction
+        if not transactional and not self.collection.write_concern.acknowledged:
+            msg = 'bulk_create requires acknowledged writes'
+            raise ConfigurationError(msg)
 
-        result = await self.collection.with_options(write_concern=WriteConcern(w=0)).insert_many(
-            documents=prepared_documents, session=session, ordered=False
-        )
+        documents = [await self.prepare_creation_data(item, session=session) for item in data]
+        try:
+            return await self._insert_many(documents, session=session)
+        except BulkWriteError as exc:
+            if transactional or exc.details.get('writeConcernErrors'):
+                raise
+            details = dict(exc.details)
+            created = self._partial_insert_ids(documents, details)
+            if not created:
+                raise
+            raise PartialBulkCreateError(details, created) from exc
 
+    async def _insert_many(
+        self, documents: list[dict[str, Any]], *, session: MongoAsyncClientSession | None
+    ) -> list[PyObjectId]:
+        result = await self.collection.insert_many(documents, session=session, ordered=False)
         return result.inserted_ids
+
+    @staticmethod
+    def _partial_insert_ids(documents: list[dict[str, Any]], details: dict[str, Any]) -> list[PyObjectId]:
+        # PyMongo assigns ids before sending an unordered insert. Only trust a complete accounting.
+        failed = {error['index'] for error in details.get('writeErrors', [])}
+        if len(documents) - len(failed) != details.get('nInserted'):
+            return []
+        return [doc['_id'] for index, doc in enumerate(documents) if index not in failed]
 
     def _prepare_update_document(
         self, data: dict[str, Any], operator: MongoUpdateOperator, now: datetime

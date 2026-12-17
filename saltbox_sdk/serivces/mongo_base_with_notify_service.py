@@ -10,9 +10,10 @@ from redis import exceptions as redis_exceptions
 from redis.asyncio import Redis
 
 from saltbox_sdk.config.logger_config import logger
+from saltbox_sdk.db.mongo.exceptions import PartialBulkCreateError
 from saltbox_sdk.db.mongo.repository_base import BaseMongoRepository, MongoUpdateOperator
 from saltbox_sdk.db.mongo.schemas_base import EmptyModel, PyObjectId
-from saltbox_sdk.db.mongo.transaction import _get_managed_transaction
+from saltbox_sdk.db.mongo.transaction import get_managed_transaction
 from saltbox_sdk.exceptions import ObjectNotFoundException
 from saltbox_sdk.serivces.mongo_base_service import MongoBaseService
 from saltbox_sdk.utilities.taskiq import TaskAlreadyRunningException
@@ -72,7 +73,16 @@ class MongoBaseWithNotifyService[
         notify: bool = True,
     ) -> list[PyObjectId]:
         self._check_notify_session(session=session, notify=notify)
-        obj_ids = await super().bulk_create(data=data, session=session)
+        try:
+            obj_ids = await super().bulk_create(data=data, session=session)
+        except PartialBulkCreateError as exc:
+            if notify:
+                for obj_id in exc.inserted_ids:
+                    try:
+                        await self._notify(obj_id=obj_id, action='create', session=session)
+                    except Exception:
+                        logger.exception('Failed to enqueue create notification for %s', obj_id)
+            raise
 
         if notify is True:
             for obj_id in obj_ids:
@@ -204,10 +214,10 @@ class MongoBaseWithNotifyService[
     @staticmethod
     def _check_notify_session(session: MongoAsyncClientSession | None, notify: bool) -> None:
         if notify is True:
-            _get_managed_transaction(session)
+            get_managed_transaction(session)
 
     async def _notify(self, obj_id: PyObjectId, action: str, *, session: MongoAsyncClientSession | None = None) -> None:
-        tx = _get_managed_transaction(session)
+        tx = get_managed_transaction(session)
         if tx is not None:
             tx.on_commit(partial(self._notify, obj_id=obj_id, action=action))
             return

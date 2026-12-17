@@ -52,7 +52,8 @@ def _track_transaction(session: AsyncClientSession) -> Iterator[MongoTransaction
         _active_transactions.reset(token)
 
 
-def _get_managed_transaction(session: AsyncClientSession | None) -> MongoTransaction | None:
+def get_managed_transaction(session: AsyncClientSession | None) -> MongoTransaction | None:
+    """Return the SDK transaction for a session, rejecting untracked active transactions."""
     if session is None or not session.in_transaction:
         return None
 
@@ -61,7 +62,7 @@ def _get_managed_transaction(session: AsyncClientSession | None) -> MongoTransac
             tx._check_active()
             return tx
 
-    msg = 'Notifications in a MongoDB transaction require an SDK-managed transaction or notify=False.'
+    msg = 'Commit hooks require an SDK-managed MongoDB transaction.'
     raise InvalidOperation(msg)
 
 
